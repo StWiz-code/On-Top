@@ -1,0 +1,7 @@
+# 서비스 계정 비밀키 — 절대 커밋 금지
+secrets.json
+.env
+__pycache__/
+*.pyc
+.venv/
+venv/
