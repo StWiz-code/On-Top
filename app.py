@@ -15,10 +15,9 @@
 # `python-dotenv` + os.getenv("OPENAI_API_KEY")만 사용합니다.
 # [선택] 모델 변경: .env 에 OPENAI_MODEL=gpt-4o 또는 gpt-4o-mini (기본: gpt-4o-mini)
 #
-# ----- Google Sheets (gspread) -----
-# 서비스 계정 키는 app.py와 같은 폴더의 secrets.json 에 두며,
-# 반드시 .gitignore 에 secrets.json 을 등록해 원격 저장소에 올리지 마세요.
-# 스프레드시트 "JD_Data_Warehouse" 는 해당 서비스 계정 이메일에 편집 권한으로 공유해야 합니다.
+# ----- 긴급 데모 모드 안내 -----
+# Streamlit Cloud 제출/시연 직전 인증 이슈를 피하기 위해,
+# Google Sheets 연동을 비활성화하고 st.session_state 기반 임시 저장소(mock_db)로 대체합니다.
 # =============================================================================
 
 from __future__ import annotations
@@ -44,6 +43,12 @@ import plotly.graph_objects as go
 import streamlit as st
 from wordcloud import WordCloud
 
+# -----------------------------------------------------------------------------
+# [긴급 데모용] 임시 메모리 DB (세션 단위)
+# -----------------------------------------------------------------------------
+if "mock_db" not in st.session_state:
+    st.session_state.mock_db = []
+
 try:
     from openai import OpenAI
 except ImportError:
@@ -53,13 +58,6 @@ try:
     from kiwipiepy import Kiwi
 except ImportError:
     Kiwi = None  # type: ignore[misc, assignment]
-
-try:
-    import gspread
-    from oauth2client.service_account import ServiceAccountCredentials
-except ImportError:
-    gspread = None  # type: ignore[misc, assignment]
-    ServiceAccountCredentials = None  # type: ignore[misc, assignment]
 
 # -----------------------------------------------------------------------------
 # Kiwi 명사 태그: 일반명사(NNG), 고유명사(NNP) — 채용 키워드에 흔한 명사군
@@ -144,13 +142,6 @@ OPENAI_JD_MAX_COMPLETION_TOKENS = 2000
 DEFAULT_OPENAI_JD_MODEL = "gpt-4o-mini"
 JD_INDUSTRY_OPTIONS: Tuple[str, ...] = ("IT", "제조", "금융", "공공", "기타")
 
-GSHEET_TITLE = "JD_Data_Warehouse"
-GSHEET_SECRETS_FILENAME = "secrets.json"
-GSHEET_SCOPES: Tuple[str, ...] = (
-    "https://www.googleapis.com/auth/spreadsheets",
-    "https://www.googleapis.com/auth/drive",
-)
-
 DEFAULT_REQUEST_HEADERS = {
     "User-Agent": (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -188,62 +179,15 @@ def _get_openai_api_key() -> Optional[str]:
 
 
 def connect_to_gsheet() -> Any:
-    """
-    secrets.json(서비스 계정)으로 인증 후 스프레드시트 JD_Data_Warehouse 의
-    첫 번째 워크시트를 반환한다.
-
-    보안: secrets.json 은 .gitignore 에 등록해 버전 관리에 포함하지 말 것.
-    스프레드시트는 서비스 계정 client_email 에 편집 권한으로 공유되어 있어야 한다.
-    """
-    if gspread is None or ServiceAccountCredentials is None:
-        raise ImportError("gspread 또는 oauth2client 패키지가 설치되어 있지 않습니다.")
-    cred_path = _APP_ROOT / GSHEET_SECRETS_FILENAME
-    try:
-        # [로컬] secrets.json 파일이 있으면 파일 기반 인증
-        if cred_path.is_file():
-            creds = ServiceAccountCredentials.from_json_keyfile_name(
-                str(cred_path),
-                list(GSHEET_SCOPES),
-            )
-            client = gspread.authorize(creds)
-            spreadsheet = client.open(GSHEET_TITLE)
-            return spreadsheet.sheet1
-
-        # [배포(Streamlit Cloud)] secrets.json이 없으면 st.secrets의 딕셔너리 기반 인증
-        # secrets.toml 예시:
-        # [gcp_service_account]
-        # type = "service_account"
-        # project_id = "..."
-        # private_key_id = "..."
-        # private_key = "-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----\n"
-        # client_email = "..."
-        # ...
-        sa_info = None
-        try:
-            sa_info = st.secrets["gcp_service_account"]
-        except Exception:
-            sa_info = None
-        if not isinstance(sa_info, dict) or not sa_info:
-            raise FileNotFoundError(
-                f"{GSHEET_SECRETS_FILENAME} 파일이 없고, st.secrets['gcp_service_account']도 설정되지 않았습니다."
-            )
-
-        client = gspread.service_account_from_dict(sa_info)
-        spreadsheet = client.open(GSHEET_TITLE)
-        return spreadsheet.sheet1
-    except Exception as e:
-        raise RuntimeError(f"구글 시트 인증 실패: {e!s}") from e
+    """[긴급 데모 모드] Google Sheets 연동 비활성화."""
+    return None
 
 
 def fetch_data_from_gsheet() -> Tuple[pd.DataFrame, Optional[str]]:
-    """
-    JD_Data_Warehouse 첫 워크시트 전체를 get_all_records()로 읽어 DataFrame으로 반환.
-    반환: (df, None) 성공 / (빈 DataFrame, 오류 메시지) 실패
-    """
+    """[긴급 데모 모드] session_state.mock_db → DataFrame으로 반환."""
     try:
-        sheet = connect_to_gsheet()
-        records = sheet.get_all_records()
-        df = pd.DataFrame(records)
+        items = st.session_state.get("mock_db") or []
+        df = pd.DataFrame(list(items))
         if not df.empty:
             df.columns = [str(c).strip() for c in df.columns]
         return df, None
@@ -252,9 +196,9 @@ def fetch_data_from_gsheet() -> Tuple[pd.DataFrame, Optional[str]]:
 
 
 def _dashboard_wordcloud_corpus(df: pd.DataFrame) -> str:
-    """시트의 주요역량·우대사항 열 텍스트를 워드클라우드용으로 합친다."""
+    """mock_db의 core_skills·preferred_skills 텍스트를 워드클라우드용으로 합친다."""
     parts: List[str] = []
-    for col in ("주요역량", "우대사항"):
+    for col in ("core_skills", "preferred_skills"):
         if col not in df.columns:
             continue
         for raw in df[col].astype(str):
@@ -269,33 +213,39 @@ def _build_year_job_trend_df(df: pd.DataFrame) -> Optional[pd.DataFrame]:
     연도 × 직무(쉼표 분해) 건수를 피벗한 wide DataFrame.
     generate_trend_chart(x_col='연도', y_cols=직무명들)에 넣을 수 있는 형태.
     """
-    if df.empty or "연도" not in df.columns or "직무" not in df.columns:
+    if df.empty or "year" not in df.columns or "jobs" not in df.columns:
         return None
     rows: List[Dict[str, Any]] = []
     for _, r in df.iterrows():
-        y_raw = r.get("연도")
+        y_raw = r.get("year")
         if pd.isna(y_raw) or str(y_raw).strip() == "":
             continue
         try:
             y_int = int(float(str(y_raw).strip()))
         except (ValueError, TypeError):
             continue
-        for job in _parse_jobs_textarea(str(r.get("직무", ""))):
-            rows.append({"연도": y_int, "_job": job})
+        raw_jobs = r.get("jobs")
+        jobs_list: List[str] = []
+        if isinstance(raw_jobs, list):
+            jobs_list = [str(x).strip() for x in raw_jobs if str(x).strip()]
+        else:
+            jobs_list = _parse_jobs_textarea(str(raw_jobs or ""))
+        for job in jobs_list:
+            rows.append({"year": y_int, "_job": job})
     if not rows:
         return None
     long_df = pd.DataFrame(rows)
-    agg = long_df.value_counts(["연도", "_job"], sort=False).reset_index(name="_n")
-    wide = agg.pivot(index="연도", columns="_job", values="_n").fillna(0)
+    agg = long_df.value_counts(["year", "_job"], sort=False).reset_index(name="_n")
+    wide = agg.pivot(index="year", columns="_job", values="_n").fillna(0)
     wide = wide.reset_index()
     wide.columns.name = None
-    job_cols = [c for c in wide.columns if c != "연도"]
+    job_cols = [c for c in wide.columns if c != "year"]
     if not job_cols:
         return None
     if len(job_cols) > 12:
         totals = wide[job_cols].sum().sort_values(ascending=False)
         top = list(totals.head(12).index)
-        wide = wide[["연도"] + top]
+        wide = wide[["year"] + top]
     return wide
 
 
@@ -796,7 +746,7 @@ def generate_trend_chart(
         )
 
     fig.update_layout(
-        title=dict(text="연도별 직무 등록 빈도 (JD_Data_Warehouse)", x=0.02, xanchor="left"),
+        title=dict(text="연도별 직무 등록 빈도 (데모: mock_db)", x=0.02, xanchor="left"),
         barmode="group",
         paper_bgcolor="#F0F2F5",
         plot_bgcolor="#F0F2F5",
@@ -820,7 +770,7 @@ def main() -> None:
     st.title("On-Top: 채용 트렌드 분석 솔루션")
     st.caption(
         "고용센터 상담사를 위한 채용 공고 기반 트렌드·역량 인사이트 "
-        "(구글 시트 JD_Data_Warehouse 연동)"
+        "(긴급 데모: 세션 메모리 저장소 mock_db)"
     )
 
     tab_dash, tab_input = st.tabs(["트렌드 대시보드", "데이터 입력(PDF/URL)"])
@@ -829,7 +779,7 @@ def main() -> None:
         gs_df, gs_err = fetch_data_from_gsheet()
 
         if gs_err:
-            st.warning(f"구글 시트 데이터를 불러오지 못했습니다: {gs_err}")
+            st.warning(f"데모 저장소(mock_db) 데이터를 불러오지 못했습니다: {gs_err}")
         elif gs_df.empty:
             st.info(
                 "아직 수집된 채용공고 데이터가 없습니다. 2번 탭에서 데이터를 먼저 추가해 주세요."
@@ -837,7 +787,7 @@ def main() -> None:
         else:
             st.subheader("키워드 분포 (워드클라우드)")
             st.markdown(
-                "**JD_Data_Warehouse**의 **주요역량**·**우대사항** 텍스트를 합쳐 키워드 분포를 보여 줍니다."
+                "세션 저장소(mock_db)의 **core_skills**·**preferred_skills**를 합쳐 키워드 분포를 보여 줍니다."
             )
             wc_corpus = _dashboard_wordcloud_corpus(gs_df)
             fig_wc, wc_err = generate_wordcloud(wc_corpus)
@@ -854,16 +804,16 @@ def main() -> None:
             st.subheader("연도별 트렌드")
             trend_df = _build_year_job_trend_df(gs_df)
             job_cols = (
-                [c for c in trend_df.columns if c != "연도"]
+                [c for c in trend_df.columns if c != "year"]
                 if trend_df is not None
                 else []
             )
             if trend_df is None or not job_cols:
-                st.caption("연도·직무 열로 집계할 데이터가 부족합니다. 시트에 행을 더 쌓으면 그래프가 나타납니다.")
+                st.caption("연도·직무 데이터가 부족합니다. 2번 탭에서 데이터를 더 추가하면 그래프가 나타납니다.")
             else:
                 fig_bar = generate_trend_chart(
                     trend_df,
-                    x_col="연도",
+                    x_col="year",
                     y_cols=job_cols,
                 )
                 st.plotly_chart(fig_bar, use_container_width=True)
@@ -1087,7 +1037,7 @@ def main() -> None:
                 st.subheader("AI 데이터 파싱 · 상담사 검증")
                 st.markdown(
                     "OpenAI(GPT)가 추출한 값입니다. **수정 후** 최종 승인 시 "
-                    "**JD_Data_Warehouse** 구글 시트에 한 행으로 저장됩니다."
+                    "세션 메모리 저장소(mock_db)에 저장됩니다. (긴급 데모 모드)"
                 )
                 if st.session_state.get("on_top_ai_parse_failed"):
                     st.caption(
@@ -1173,31 +1123,25 @@ def main() -> None:
                                 "counselor_id": counselor_in.strip(),
                             }
                             st.session_state.on_top_counselor_id = counselor_in.strip()
-                            # 시트 헤더 순서: Timestamp, 연도, 기업명, 산업군, 직무, 주요역량, 우대사항, 상담사ID
-                            row_values: List[Any] = [
-                                datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-                                approved["year"],
-                                approved["company"],
-                                approved["industry"],
-                                ", ".join(approved["jobs"]),
-                                approved["core_skills"],
-                                approved["preferred_skills"],
-                                approved["counselor_id"],
-                            ]
+                            # [긴급 데모 모드] Google Sheets 대신 세션 메모리 저장소(mock_db)에 적재
+                            demo_row: Dict[str, Any] = {
+                                "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                                "year": approved["year"],
+                                "company": approved["company"],
+                                "industry": approved["industry"],
+                                "jobs": approved["jobs"],
+                                "core_skills": approved["core_skills"],
+                                "preferred_skills": approved["preferred_skills"],
+                                "counselor_id": approved["counselor_id"],
+                            }
                             try:
-                                sheet = connect_to_gsheet()
-                                sheet.append_row(
-                                    row_values,
-                                    value_input_option="USER_ENTERED",
-                                )
-                                st.success("구글 시트에 성공적으로 저장되었습니다!")
+                                st.session_state.mock_db.append(demo_row)
+                                st.success("데이터가 성공적으로 정제·저장되었습니다! (데모: mock_db)")
                                 st.balloons()
                                 st.write("**승인·저장된 데이터 (미리보기):**")
-                                st.write(approved)
+                                st.write(demo_row)
                             except Exception:
-                                st.error(
-                                    "구글 시트 연동에 실패했습니다. 서비스 계정 설정 및 공유 권한을 확인해주세요."
-                                )
+                                st.error("데모 저장(mock_db)에 실패했습니다. 새로고침 후 다시 시도해 주세요.")
 
 
 if __name__ == "__main__":
